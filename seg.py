@@ -135,6 +135,24 @@ def build(size, init=False, theirs=False, trt=False):
     return fz, head
 
 
+def from_file(path, trt=False):
+    """One of the Hugging Face files (dfine-<size>-{det,seg,obb}.safetensors) -> (frozen D-FINE, MaskHead or None). Tied D-FINE heads are stored
+    once (under model.decoder) and come back through the shared modules."""
+    from safetensors import safe_open
+    from safetensors.torch import load_file
+    with safe_open(path, "pt") as f:
+        meta = f.metadata()
+    sd = load_file(path)
+    fz, head = build(meta["size"], trt=trt)
+    if not trt:
+        fz.net.load_state_dict({k[4:]: v for k, v in sd.items() if k.startswith("det.")}, strict=False)
+        fz.net.half()
+    hk = {k[5:]: v for k, v in sd.items() if k.startswith("head.")}
+    if hk:
+        head.load_state_dict(hk)
+    return fz, (head.eval() if hk else None)
+
+
 def load(z, name):
     img = cv2.imdecode(np.frombuffer(z.read(name), np.uint8), 1)[..., ::-1]
     return img, torch.from_numpy(cv2.resize(img, (SIDE, SIDE))).permute(2, 0, 1)

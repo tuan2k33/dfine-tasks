@@ -21,13 +21,21 @@ base_model:
 
 Heads that add **instance segmentation** and **oriented boxes** to the original [D-FINE](https://github.com/Peterande/D-FINE) detectors without changing them: the detector stays the COCO release `ustc-community/dfine-<size>-coco` bit for bit, so detection is exactly D-FINE and one backbone pass serves every task. Code, training and evaluation: [github.com/tuan2k33/dfine-tasks](https://github.com/tuan2k33/dfine-tasks).
 
-| File | Size | Detector | Head params |
+Fifteen self-contained files, `dfine-<size>-<task>.safetensors` for size n, s, m, l, x:
+
+| Task | Contents | Output |
+|---|---|---|
+| `det` | D-FINE as released (`ustc-community/dfine-<size>-coco`, FP32, unchanged), keys `det.*` | boxes, scores, 80 COCO classes |
+| `seg` | `det` + MaskHead, keys `det.*` and `head.*` | + one mask per query |
+| `obb` | the same tensors as `seg` (oriented boxes are computed from the masks, no weights of their own) | + one oriented box per mask |
+
+| Size | Detector | Params det / seg | Head params |
 |---|---|---|---|
-| `dfine-n-seg.safetensors` | n | ustc-community/dfine-nano-coco | 0.41M |
-| `dfine-s-seg.safetensors` | s | ustc-community/dfine-small-coco | 1.58M |
-| `dfine-m-seg.safetensors` | m | ustc-community/dfine-medium-coco | 1.58M |
-| `dfine-l-seg.safetensors` | l | ustc-community/dfine-large-coco | 1.58M |
-| `dfine-x-seg.safetensors` | x | ustc-community/dfine-xlarge-coco | 1.67M |
+| n | ustc-community/dfine-nano-coco | 3.80M / 4.21M | 0.41M |
+| s | ustc-community/dfine-small-coco | 10.35M / 11.93M | 1.58M |
+| m | ustc-community/dfine-medium-coco | 19.64M / 21.22M | 1.58M |
+| l | ustc-community/dfine-large-coco | 31.36M / 32.94M | 1.58M |
+| x | ustc-community/dfine-xlarge-coco | 62.85M / 64.53M | 1.67M |
 
 **MaskHead**: a pixel decoder over D-FINE's encoder maps (stride 8/16/32; n adds the backbone's stride-8 stage) gives E at stride 4; a 3-layer MLP turns each of the 300 decoder queries into a vector; mask = query vector · E. The design and the starting weights come from [D-FINE-seg](https://github.com/ArgoHA/D-FINE-seg) (Apache-2.0, COCO-only lineage); it was then trained one epoch on COCO train2017 on the frozen original detector.
 **Oriented boxes** have no weights: the least-area rectangle of each mask (angle search on the GPU).
@@ -52,14 +60,14 @@ D-FINE-seg, which fine-tunes the whole detector for masks, scores 37.4 / 41.7 / 
 # git clone https://github.com/tuan2k33/dfine-tasks && cd dfine-tasks
 import torch
 from huggingface_hub import hf_hub_download
-from safetensors.torch import load_file
-from seg import build                      # D-FINE (from ustc-community) + MaskHead
+from obb import obb
+from seg import from_file
 
-fz, head = build("l")                      # PyTorch FP16; trt=True uses the TensorRT feature engine instead
-head.load_state_dict(load_file(hf_hub_download("tuannw/dfine-tasks", "dfine-l-seg.safetensors")))
+fz, head = from_file(hf_hub_download("tuannw/dfine-tasks", "dfine-l-seg.safetensors"))   # D-FINE-l + MaskHead, PyTorch FP16
 x = torch.rand(1, 3, 640, 640, device="cuda")          # RGB 0..1, image stretched to 640x640
-q, logits, boxes, enc, st = fz(x)                       # D-FINE outputs: queries, class logits [300,80], boxes cxcywh
-masks = head(q, enc, st).sigmoid()                      # [1, 300, 160, 160], one mask per query
+q, logits, boxes, enc, st = fz(x)                       # D-FINE: queries [300,256], class logits [300,80], boxes cxcywh 0..1
+masks = head(q, enc, st).sigmoid()                      # [1, 300, 160, 160], one mask per query (stride 4)
+boxes_rot = obb(masks[0, :10])                          # [10, 5]: cx cy w h angle, on the 160x160 grid
 ```
 
 `show.py` and `obb.py` in the repository turn these into pictures and oriented boxes.

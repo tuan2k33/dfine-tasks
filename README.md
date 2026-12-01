@@ -10,7 +10,7 @@ One [D-FINE](https://github.com/Peterande/D-FINE) detector, several tasks. The d
 | sem (80 things + 53 stuff) | things from the masks, stuff from a DenseHead on E | COCO-panoptic | in progress |
 | depth | DenseHead on E | to decide | planned |
 
-Weights of the heads: [huggingface.co/tuannw/dfine-tasks](https://huggingface.co/tuannw/dfine-tasks). Detector weights: [ustc-community/dfine-*-coco](https://huggingface.co/ustc-community).
+Weights: [huggingface.co/tuannw/dfine-tasks](https://huggingface.co/tuannw/dfine-tasks), 15 self-contained files `dfine-<size>-{det,seg,obb}.safetensors` (det = D-FINE as released by [ustc-community](https://huggingface.co/ustc-community), unchanged; seg / obb add the MaskHead); load one with `seg.from_file(path)`.
 
 ## Results
 

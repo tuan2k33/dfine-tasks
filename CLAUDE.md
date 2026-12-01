@@ -20,7 +20,7 @@ python obb.py                                                # OBB self-check on
 python show.py m 785 139                                     # pictures
 python sem_prep.py val train                                 # COCO-panoptic -> ~/.dev/cache/ModelTemplate/panoptic-sem320_<split>.zip
 python dense.py train sem m / eval sem m                     # DenseHead (in progress)
-python hub.py pack && python hub.py push tuannw/dfine-tasks  # HF package (needs HF_TOKEN; ask before pushing)
+python hub.py pack && python hub.py push tuannw/dfine-tasks  # 15 det/seg/obb files (needs HF_TOKEN; ask before pushing)
 ```
 
 ## Rules
