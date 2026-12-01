@@ -4,3 +4,7 @@ weight/
 __pycache__/
 out/
 log/
+.venv
+.env
+/data
+hf/

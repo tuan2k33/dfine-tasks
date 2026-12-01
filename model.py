@@ -86,17 +86,16 @@ def compile_engine(onnx_path, engine_path):
 
 
 class Features(torch.nn.Module):
-    """Frozen D-FINE for training heads on it: uint8 [B,640,640,3] RGB -> query vectors, logits, boxes (cxcywh 0..1), encoder PAN maps, backbone stages 2 and 1."""
+    """Frozen D-FINE for training heads on it: uint8 [B,640,640,3] RGB -> query vectors, logits, boxes (cxcywh 0..1), encoder PAN maps, backbone stage 2."""
 
     def __init__(self, net):
         super().__init__()
         self.net, self.st = net, {}
         net.model.backbone.model.encoder.stages[1].register_forward_hook(lambda m, i, o: self.st.__setitem__("s2", o))
-        net.model.backbone.model.encoder.stages[0].register_forward_hook(lambda m, i, o: self.st.__setitem__("s1", o))  # stride 4
 
     def forward(self, image):
         o = self.net(pixel_values=(image.float().permute(0, 3, 1, 2) / 255).half())
-        return (o.last_hidden_state, o.logits, o.pred_boxes, *o.encoder_last_hidden_state, self.st["s2"], self.st["s1"])
+        return (o.last_hidden_state, o.logits, o.pred_boxes, *o.encoder_last_hidden_state, self.st["s2"])
 
 
 def export_features(size, path, batch=8):
@@ -104,7 +103,7 @@ def export_features(size, path, batch=8):
     net = DFineForObjectDetection.from_pretrained(SIZES[size]).cuda().half().eval()
     f = Features(net)
     n = len(net.config.feat_strides)
-    names = ["q", "logits", "boxes"] + [f"enc{i}" for i in range(n)] + ["s2", "s1"]
+    names = ["q", "logits", "boxes"] + [f"enc{i}" for i in range(n)] + ["s2"]
     with torch.no_grad():
         torch.onnx.export(f, (torch.zeros(1, SIDE, SIDE, 3, dtype=torch.uint8, device="cuda"),), str(path), input_names=["image"], output_names=names,
                           dynamic_axes={k: {0: "B"} for k in ["image"] + names}, opset_version=17, dynamo=False)

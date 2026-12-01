@@ -3,8 +3,8 @@
 The head is D-FINE-seg's (github.com/ArgoHA/D-FINE-seg, Apache-2.0): MaskDecoder + 3-layer MLP, same parameter names, so `--init` loads its
 `dfine_seg_<size>_coco.pt` head weights (trained there with a fine-tuned detector; here they sit on the original one).
 Training: each query whose box overlaps a COCO instance (IoU >= 0.5) learns that instance's mask (BCE + Dice at stride 4). Evaluation: COCO val2017 mask AP.
-    python seg.py train l [--epochs 12] [--target 50]       -> weight/seg-l/head.pt (best val mask AP), last.pt
-    python seg.py eval l [--limit 500] [--show 8] [--mode head|box]
+    python seg.py train l --init [--epochs 1]               -> weight/seg-l/head.pt (best val mask AP), last.pt (resumable: --resume)
+    python seg.py eval l [--limit 500] [--obb search] [--show 8] [--mode head|init|theirs|box]
 Eval also builds a things-only semantic map (each pixel takes the class of the query with the largest score x mask probability, background when that is
 below --sem-thr) and reports mIoU over background + 80 classes and pixel accuracy against COCO's instance masks (crowd regions ignored)."""
 import argparse, json, random, time, zipfile
@@ -20,7 +20,6 @@ from transformers import DFineForObjectDetection
 from model import SIZES, SIDE, TorchEngine
 
 D = Path("data/coco")
-E_CH = 64
 
 
 def their_detector(size, net):
@@ -95,19 +94,14 @@ class MLP(nn.Module):
 
 
 class Head(nn.Module):
-    def __init__(self, d, in_chs, low, s4_ch=None):
+    def __init__(self, d, in_chs, low):
         super().__init__()
         self.low = low  # n: the backbone's stride-8 stage is prepended (D-FINE-n has no stride-8 encoder map)
         self.mask_decoder = MaskDecoder(in_chs, d)
         self.mask_head = MLP(d)
-        if s4_ch:  # shallow branch: backbone stage 1 (stride 4, edges) added to E; its last conv starts at zero, so a trained head is unchanged at step 0
-            h = 64
-            self.shallow = nn.Sequential(nn.Conv2d(s4_ch, h, 1, bias=False), nn.GroupNorm(16, h), nn.ReLU(), nn.Conv2d(h, d, 3, padding=1))
-            nn.init.zeros_(self.shallow[-1].weight); nn.init.zeros_(self.shallow[-1].bias)
 
     def pixels(self, enc, st):
-        x = self.mask_decoder(([st[1]] if self.low else []) + enc)                         # [B, d, H/4, W/4]
-        return x + self.shallow(st[0]) if hasattr(self, "shallow") else x
+        return self.mask_decoder(([st[1]] if self.low else []) + enc)                      # E [B, d, H/4, W/4]
 
     def masks(self, q, f):
         return torch.einsum("...qc,...chw->...qhw", self.mask_head(q) * q.shape[-1] ** -0.5, f)
@@ -127,15 +121,14 @@ class FrozenTRT:
     def __call__(self, x):
         y = self.e(image=(x * 255).round().to(torch.uint8).permute(0, 2, 3, 1).contiguous())
         enc = [y[k].float() for k in sorted(y) if k.startswith("enc")]
-        return y["q"].float(), y["logits"].float(), y["boxes"].float(), enc, [y["s1"].float() if "s1" in y else None, y["s2"].float()]
+        return y["q"].float(), y["logits"].float(), y["boxes"].float(), enc, [None, y["s2"].float()]
 
 
-def build(size, init=False, theirs=False, trt=False, shallow=False):
+def build(size, init=False, theirs=False, trt=False):
     fz = FrozenTRT(size) if trt else Frozen(size, theirs)
     _, _, _, enc, st = fz(torch.zeros(1, 3, SIDE, SIDE, device="cuda"))
     low = len(enc) == 2
-    assert not shallow or st[0] is not None, "the feature engine has no stage-1 output: rebuild it (model.export_features)"
-    head = Head(fz.net.config.d_model, ([st[1].shape[1]] if low else []) + [e.shape[1] for e in enc], low, st[0].shape[1] if shallow else None).cuda()
+    head = Head(fz.net.config.d_model, ([st[1].shape[1]] if low else []) + [e.shape[1] for e in enc], low).cuda()
     if init:
         ck = torch.load(f"cache/dfine-seg/dfine_seg_{size}_coco.pt", map_location="cpu", weights_only=True)
         print(head.load_state_dict({k[len("decoder."):]: v for k, v in ck.items() if k.startswith("decoder.mask_")}))
@@ -158,13 +151,10 @@ def cxcywh_xyxy(b):
 
 
 def train(a):
-    fz, head = build(a.size, a.init, trt=a.trt, shallow=a.shallow)
-    if a.from_:  # continue from one of our runs (new schedule): weights only; a new shallow branch keeps its zero init
+    fz, head = build(a.size, a.init, trt=a.trt)
+    if a.from_:  # continue from one of our runs with a new schedule: weights only
         ck = torch.load(a.from_, map_location="cuda", weights_only=False)  # our own checkpoint
-        print(head.load_state_dict(ck["head"] if "head" in ck else ck, strict=not a.shallow))
-    if a.only_shallow:  # the existing head stays as it is: any change comes from the stride-4 branch alone
-        for k, p_ in head.named_parameters():
-            p_.requires_grad_(k.startswith("shallow."))
+        head.load_state_dict(ck["head"] if "head" in ck else ck)
         print(f"head weights from {a.from_}", flush=True)
     js = D / f"annotations/instances_{a.split}2017.json"
     if not js.exists():
@@ -173,7 +163,7 @@ def train(a):
     ids = [i for i in sorted(ann.getImgIds()) if ann.getAnnIds(imgIds=i, iscrowd=False)]
     random.Random(0).shuffle(ids)
     ids = ids[:a.images or None]
-    opt = torch.optim.AdamW([p_ for p_ in head.parameters() if p_.requires_grad], lr=a.lr, weight_decay=1e-4)
+    opt = torch.optim.AdamW(head.parameters(), lr=a.lr, weight_decay=1e-4)
     steps = a.epochs * len(ids) // a.batch
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=steps, pct_start=min(0.3, a.warmup / steps))
     scaler = torch.amp.GradScaler()
@@ -202,14 +192,9 @@ def train(a):
 
     step, t0, best, bad, start = 0, time.time(), -1.0, 0, 0
     if a.resume:
-        ck = torch.load(out / "last.pt", map_location="cuda", weights_only=False)  # our own checkpoint
-        if "head" in ck:  # full checkpoint: weights, optimizer, step, best
-            head.load_state_dict(ck["head"]); opt.load_state_dict(ck["opt"]); start, best = ck["step"], ck["best"]
-        else:  # weights only (older runs): optimizer moments restart, step given by --resume-step
-            head.load_state_dict(ck); start = a.resume_step
-            vals = [json.loads(l.split(") ", 1)[1])["mask_ap"] for l in open(out / "train.log") if " val(" in l]
-            best = max(vals, default=-1.0)  # so head.pt is only replaced by a better result
-        for _ in range(start):
+        ck = torch.load(out / "last.pt", map_location="cuda", weights_only=False)  # our own checkpoint: weights, optimizer, step, best
+        head.load_state_dict(ck["head"]); opt.load_state_dict(ck["opt"]); start, best = ck["step"], ck["best"]
+        for _ in range(start):  # schedule fast-forwarded, batches already seen are skipped below
             sched.step()
         step = start
         print(f"resumed at step {start}, lr {sched.get_last_lr()[0]:.2e}", flush=True)
@@ -293,7 +278,7 @@ def train(a):
 
 @torch.no_grad()
 def evaluate(a):
-    fz, head = build(a.size, a.mode in ("init", "theirs"), a.mode == "theirs", trt=a.trt and a.mode != "theirs", shallow=a.shallow)
+    fz, head = build(a.size, a.mode in ("init", "theirs"), a.mode == "theirs", trt=a.trt and a.mode != "theirs")
     if a.mode == "head":
         head.load_state_dict(torch.load(f"weight/seg-{a.size}{a.tag}/head.pt"))
     r = score(fz, head, a.limit, a.mode, a.top, a.sem_thr, a.show, a.size, a.obb)
@@ -408,11 +393,8 @@ if __name__ == "__main__":
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--trt", type=int, default=1, help="1: frozen D-FINE as the TensorRT feature engine (fast), 0: the PyTorch model")
     ap.add_argument("--obb", default="", choices=["", "search", "extent", "moment"], help="eval: also score oriented boxes from the masks")
-    ap.add_argument("--only-shallow", action="store_true", help="train: only the stride-4 branch learns (with --shallow --from)")
-    ap.add_argument("--shallow", action="store_true", help="add the stride-4 backbone branch to the pixel decoder (train and eval)")
     ap.add_argument("--from", dest="from_", default="", help="train: start the head from this checkpoint of ours (weights only, new schedule)")
     ap.add_argument("--resume", action="store_true", help="train: continue weight/seg-<size><tag>/last.pt (log appended)")
-    ap.add_argument("--resume-step", type=int, default=0, help="train: the step of a weights-only last.pt")
     ap.add_argument("--tag", default="", help="suffix of weight/seg-<size><tag> (train output, eval --mode head input)")
     ap.add_argument("--sem-thr", type=float, default=0.3, help="eval: semantic map is background where score x mask probability is below this")
     a = ap.parse_args()

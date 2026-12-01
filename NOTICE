@@ -1,0 +1,14 @@
+dfine-tasks
+Copyright 2026 tuan2k33
+
+This product includes or builds on:
+
+- D-FINE (Peterande/D-FINE, Apache License 2.0). The detector weights are the COCO-only releases
+  ustc-community/dfine-{nano,small,medium,large,xlarge}-coco on Hugging Face, used unchanged.
+- D-FINE-seg (ArgoHA/D-FINE-seg, Apache License 2.0). The mask head (MaskDecoder + 3-layer MLP) follows its design and
+  was initialised from the head weights of its dfine_seg_{n,s,m,l,x}_coco.pt checkpoints (COCO weights, Apache-2.0),
+  then trained again on the original, frozen D-FINE detector.
+- Hugging Face Transformers (Apache License 2.0) for the D-FINE implementation.
+
+Training data: COCO 2017 (cocodataset.org), annotations licensed under Creative Commons Attribution 4.0;
+the images remain under the Flickr terms of use.
