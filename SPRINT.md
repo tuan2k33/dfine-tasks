@@ -2,7 +2,7 @@
 
 ## Doing: publish
 
-Repo created 2026-12-01 from ModelTemplate `Detector/` (history kept); weights, caches and logs moved over; det / seg / obb smoke-tested here. HF package ready in `hf/` (5 MaskHead safetensors, model card, LICENSE, NOTICE): waits for the user's go to push (`python hub.py push tuannw/dfine-tasks`) and for `/push` (GitHub tuan2k33/dfine-tasks, public, Apache-2.0).
+Repo created 2026-12-01 from ModelTemplate `Detector/` (history kept). `hf/` holds the HF package: 15 self-contained files `dfine-<size>-{det,seg,obb}.safetensors` (det = D-FINE as released, seg = det + MaskHead, obb = same tensors as seg), model card, LICENSE, NOTICE; `seg.from_file()` loads any of them (tested on n-det, l-seg, x-obb). Waiting on: the user runs `hub.py push tuannw/dfine-tasks` (needs HF_TOKEN from .env, which Claude may not read), and `/push` for GitHub tuan2k33/dfine-tasks (public). `hf/` (1.5 GB) can go once HF has it.
 
 ## Next
 - sem: DenseHead (133 COCO-panoptic classes) on the frozen E of each size; sem = things from MaskHead + stuff from DenseHead; labels ready in ~/.dev/cache/ModelTemplate/panoptic-sem320_{train,val}.zip (`sem_prep.py`). Report mIoU 133 / things / stuff and pixel accuracy for dense-only, masks-only and fused.
